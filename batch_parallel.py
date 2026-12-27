@@ -33,11 +33,12 @@ def valid_quiz(body, expected):
         return None
     return len(questions)
 
-def reserve(db, max_attempts):
+def reserve(db, max_attempts, retry_wait):
     db.execute("BEGIN IMMEDIATE")
     row = db.execute("SELECT quiz_id,title,listing_page,attempts FROM exercises "
-                     "WHERE state IN ('pending','retry') AND attempts < ? "
-                     "ORDER BY listing_page,quiz_id LIMIT 1", (max_attempts,)).fetchone()
+                     "WHERE (state='pending' OR (state='retry' AND updated <= ?)) AND attempts < ? "
+                     "ORDER BY CASE WHEN state='pending' THEN 0 ELSE 1 END, listing_page,quiz_id LIMIT 1",
+                     (time.time()-retry_wait,max_attempts)).fetchone()
     if row:
         db.execute("UPDATE exercises SET state='running',attempts=attempts+1,updated=? WHERE quiz_id=?",
                    (time.time(),row[0]))
@@ -57,6 +58,8 @@ async def main():
     ap.add_argument("--delay",type=float,default=5,help="Minimum global seconds between actions")
     ap.add_argument("--jitter",type=float,default=3,help="Additional random seconds (0..jitter) per action")
     ap.add_argument("--retries",type=int,default=3)
+    ap.add_argument("--retry-wait",type=float,default=15,help="Minimum seconds before retrying a failed quiz")
+    ap.add_argument("--retry-failed",action="store_true",help="Requeue previously exhausted failed quizzes")
     ap.add_argument("--discover-only",action="store_true")
     ap.add_argument("--skip-discovery",action="store_true")
     ap.add_argument("--db",type=Path,default=DB)
@@ -65,10 +68,12 @@ async def main():
     u=urlparse(args.listing)
     if u.scheme!="https" or u.hostname!="youpass.vn" or u.path!="/luyen-thi/ielts/reading":
         ap.error("Listing must be the HTTPS YouPass Reading page")
-    if not 1<=args.workers<=16 or args.limit<1 or args.max_listings<1 or args.retries<1 or args.delay<2 or args.jitter<0:
+    if not 1<=args.workers<=16 or args.limit<1 or args.max_listings<1 or args.retries<1 or args.delay<2 or args.jitter<0 or args.retry_wait<0:
         ap.error("Require 1-16 workers, positive limits/retries and delay >= 2")
     db=database(args.db)
     db.execute("UPDATE exercises SET state='retry' WHERE state='running'")
+    if args.retry_failed:
+        db.execute("UPDATE exercises SET state='pending',attempts=0,error='' WHERE state='failed'")
     db.commit()
     lock=asyncio.Lock()
     rate=asyncio.Lock()
@@ -145,9 +150,18 @@ async def main():
                     while not stop.is_set():
                         async with lock:
                             if done[0]>=args.limit: break
-                            item=reserve(db,args.retries)
-                            if item: done[0]+=1
-                        if not item: break
+                            item=reserve(db,args.retries,args.retry_wait)
+                            if item:
+                                done[0]+=1
+                            else:
+                                waiting=db.execute(
+                                    "SELECT COUNT(*) FROM exercises WHERE state='retry' AND attempts < ?",
+                                    (args.retries,)).fetchone()[0]
+                        if not item:
+                            if waiting and not stop.is_set():
+                                await asyncio.sleep(min(max(args.retry_wait,1),5))
+                                continue
+                            break
                         quiz_id,title,listing_number,attempts=item
                         captured=[]
                         pending=set()
@@ -243,7 +257,8 @@ async def main():
                             msg=str(exc)
                             async with lock:
                                 finish(db,quiz_id,"retry" if attempts+1<args.retries else "failed",msg)
-                            print(f"[W{index} RETRY] {quiz_id}: {msg[:160]}",flush=True)
+                            state="retry" if attempts+1<args.retries else "failed"
+                            print(f"[W{index} {state.upper()}] {quiz_id} attempt {attempts+1}/{args.retries}: {msg[:160]}",flush=True)
                         finally:
                             page.remove_listener("response",listen)
                             if pending: await asyncio.wait(pending.copy(),timeout=10)
