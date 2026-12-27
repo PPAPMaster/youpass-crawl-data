@@ -41,3 +41,32 @@ py export_reading.py
 Each quiz is exported to `exported_reading/reading_<quiz_id>.json`. The exporter groups captures by quiz ID, selects the most complete question set, merges vocabulary from matching captures, and reports missing answers or explanations. It does **not** invent missing data. It works offline and does not require another YouPass login.
 
 The exporter retains passage and explanation HTML; review source rights before redistribution. The export folder is local and should not be committed.
+
+## V6: Discover and process many Reading tests
+
+V6 discovers **links actually rendered** on YouPass listing pages you can access.
+It does not guess sequential quiz IDs, bypass login, or circumvent rate limits.
+
+1. Sign in locally with `py capture.py --login-only` if needed; close that Chrome window.
+2. Copy the URL of a YouPass page listing Reading tests.
+3. Run (replace the example URL with the real listing URL):
+
+```powershell
+py batch_v6.py --listing "https://e-learning.youpass.vn/YOUR-READING-LIST" --discover-only
+py batch_v6.py --limit 1000 --max-listings 100 --delay 5
+```
+
+The first command discovers links and saves them to `crawl_progress.sqlite3`.
+The second resumes the queue, captures API responses and exports available quiz data.
+V6 starts only after you press Enter following login. It stops on 401, 403, 429 or
+a login redirect. Resume by rerunning the same command after resolving access.
+
+Use `--listing-file reading_lists.txt` to seed multiple listing pages.
+The file contains one permitted listing URL per line. This crawler does **not**
+automatically click JavaScript-only pagination buttons or infer undisclosed routes.
+If the listing uses those patterns, provide additional listing URLs or adapt the
+discovery strategy after inspecting the actual page.
+
+Progress is based on **visited pages**, not verified data completeness. Review
+`exported_reading/` and its validation fields to confirm each test was captured.
+Data, session profile, and progress database must remain private and local.
