@@ -16,3 +16,5 @@ crawl_progress_v6.sqlite3*
 ipt_browser_profile/
 ipt_listening.sqlite3*
 ipt_listening_data/
+ipt_full_tests.sqlite3*
+ipt_full_tests_data/
