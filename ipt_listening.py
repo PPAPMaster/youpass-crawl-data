@@ -1,7 +1,7 @@
 """Resumable IELTS Prediction Test Listening collector for an account you can access.
 
 Run beside your YouPass scripts. Requires `pip install playwright` and Chrome.
-Stores account-specific browser state locally, outside the Git repository.
+Stores account-specific browser state locally and excludes it from Git.
 """
 from __future__ import annotations
 
@@ -376,4 +376,7 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        log("[INTERRUPTED] Progress saved. Run again to resume")
