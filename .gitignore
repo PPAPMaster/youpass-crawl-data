@@ -6,3 +6,4 @@ captured_data/
 quiz_urls.txt
 __pycache__/
 .pytest_cache/
+exported_reading/
