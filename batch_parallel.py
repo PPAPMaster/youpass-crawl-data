@@ -1,0 +1,221 @@
+"""Parallel, resumable YouPass Reading collector. Use only where access permits."""
+import argparse
+import asyncio
+import hashlib
+import json
+import random
+import re
+import sqlite3
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+from playwright.async_api import async_playwright
+from capture import OUT, PROFILE, allowed_response, sanitize
+from batch_v6 import DEFAULT_LISTING, add_exercises, counts, database, is_quiz_list
+from export_reading import export
+
+ROOT = Path(__file__).resolve().parent
+DB = ROOT / "crawl_progress_v6.sqlite3"
+
+def valid_quiz(body, expected):
+    data = body.get("data") if isinstance(body, dict) else None
+    quiz = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(quiz, dict) or str(quiz.get("id")) != str(expected):
+        return None
+    parts = quiz.get("parts")
+    if not isinstance(parts, list) or not parts:
+        return None
+    questions = [q for p in parts if isinstance(p, dict)
+                 for group in (p.get("question_sets") or []) if isinstance(group, dict)
+                 for q in (group.get("questions") or []) if isinstance(q, dict)]
+    if not questions or not all(p.get("content") or p.get("passage") for p in parts if isinstance(p, dict)):
+        return None
+    return len(questions)
+
+def reserve(db, max_attempts):
+    db.execute("BEGIN IMMEDIATE")
+    row = db.execute("SELECT quiz_id,title,listing_page,attempts FROM exercises "
+                     "WHERE state IN ('pending','retry') AND attempts < ? "
+                     "ORDER BY listing_page,quiz_id LIMIT 1", (max_attempts,)).fetchone()
+    if row:
+        db.execute("UPDATE exercises SET state='running',attempts=attempts+1,updated=? WHERE quiz_id=?",
+                   (time.time(),row[0]))
+    db.commit()
+    return row
+
+def finish(db, quiz_id, state, error=""):
+    db.execute("UPDATE exercises SET state=?,error=?,updated=? WHERE quiz_id=?",
+               (state,error[:350],time.time(),quiz_id))
+    db.commit()
+
+async def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--workers",type=int,default=8)
+    ap.add_argument("--limit",type=int,default=1000)
+    ap.add_argument("--max-listings",type=int,default=100)
+    ap.add_argument("--delay",type=float,default=5)
+    ap.add_argument("--retries",type=int,default=3)
+    ap.add_argument("--discover-only",action="store_true")
+    ap.add_argument("--skip-discovery",action="store_true")
+    ap.add_argument("--db",type=Path,default=DB)
+    ap.add_argument("--listing",default=DEFAULT_LISTING)
+    args=ap.parse_args()
+    u=urlparse(args.listing)
+    if u.scheme!="https" or u.hostname!="youpass.vn" or u.path!="/luyen-thi/ielts/reading":
+        ap.error("Listing must be the HTTPS YouPass Reading page")
+    if not 1<=args.workers<=16 or args.limit<1 or args.max_listings<1 or args.retries<1 or args.delay<2:
+        ap.error("Require 1-16 workers, positive limits/retries and delay >= 2")
+    db=database(args.db)
+    db.execute("UPDATE exercises SET state='retry' WHERE state='running'")
+    db.commit()
+    lock=asyncio.Lock()
+    rate=asyncio.Lock()
+    last=[0.0]
+    stop=asyncio.Event()
+    done=[0]
+    async def throttle():
+        async with rate:
+            wait=max(0,args.delay-(time.monotonic()-last[0]))
+            if wait: await asyncio.sleep(wait)
+            last[0]=time.monotonic()
+    async def goto(page,url):
+        await throttle()
+        response=await page.goto(url,wait_until="domcontentloaded",timeout=45000)
+        if response and response.status in (401,403,429):
+            stop.set()
+            raise RuntimeError(f"HTTP {response.status}; stopped for access/rate limit")
+        if "login" in urlparse(page.url).path.lower():
+            stop.set()
+            raise RuntimeError("Login required")
+    async with async_playwright() as p:
+        context=await p.chromium.launch_persistent_context(
+            user_data_dir=str(PROFILE),channel="chrome",headless=False)
+        listing=context.pages[0] if context.pages else await context.new_page()
+        try:
+            await goto(listing,args.listing)
+            await asyncio.to_thread(input,"Sign in if necessary; when Reading cards load press ENTER: ")
+            if not args.skip_discovery:
+                responses=asyncio.Queue()
+                async def read_list(resp):
+                    try:
+                        body=await resp.json()
+                        data=body.get("data") if isinstance(body,dict) else None
+                        if isinstance(data,dict) and isinstance(data.get("items"),list):
+                            await responses.put(data)
+                    except Exception: pass
+                def on_list(resp):
+                    if is_quiz_list(resp):
+                        asyncio.create_task(read_list(resp))
+                listing.on("response",on_list)
+                try:
+                    await goto(listing,args.listing)
+                    seen=set()
+                    for _ in range(args.max_listings):
+                        try:
+                            data=await asyncio.wait_for(responses.get(),timeout=15)
+                            number=data.get("page")
+                            while number in seen:
+                                data=await asyncio.wait_for(responses.get(),timeout=5)
+                                number=data.get("page")
+                        except asyncio.TimeoutError:
+                            print("[DISCOVERY STOP] No new listing response",flush=True)
+                            break
+                        if not isinstance(number,int) or number in seen: break
+                        seen.add(number)
+                        async with lock:
+                            new=add_exercises(db,data["items"],number)
+                            tally=counts(db)
+                        print(f"[DISCOVER] page={number} new={new} queue={tally}",flush=True)
+                        total=data.get("total")
+                        if total and number*int(data.get("page_size") or 20)>=int(total): break
+                        next_link=listing.locator('a[aria-label="Go to next page"]')
+                        if not await next_link.count() or not await next_link.first.is_visible(): break
+                        await throttle()
+                        await next_link.first.click(timeout=15000)
+                    print("[DISCOVERY COMPLETE]",counts(db),flush=True)
+                finally:
+                    listing.remove_listener("response",on_list)
+            if args.discover_only: return
+            async def worker(index):
+                page=await context.new_page()
+                try:
+                    while not stop.is_set():
+                        async with lock:
+                            if done[0]>=args.limit: break
+                            item=reserve(db,args.retries)
+                            if item: done[0]+=1
+                        if not item: break
+                        quiz_id,title,listing_number,attempts=item
+                        captured=[]
+                        pending=set()
+                        async def parse_response(resp):
+                            try:
+                                raw=sanitize(await resp.json())
+                                count=valid_quiz(raw,quiz_id)
+                                if count:
+                                    payload=json.dumps(raw,ensure_ascii=False,sort_keys=True)
+                                    digest=hashlib.sha256(payload.encode()).hexdigest()[:16]
+                                    OUT.mkdir(parents=True,exist_ok=True)
+                                    target=OUT/f"v1_quizzes_{quiz_id}_{digest}.json"
+                                    if not target.exists():
+                                        await asyncio.to_thread(target.write_text,
+                                            json.dumps({"source_path":urlparse(resp.url).path,"data":raw},
+                                                       ensure_ascii=False,indent=2),encoding="utf-8")
+                                    captured.append((target,count))
+                            except Exception as e:
+                                print(f"[W{index} CAPTURE ERROR] {type(e).__name__}: {e}",flush=True)
+                        def listen(resp):
+                            if allowed_response(resp.url,resp.headers.get("content-type",""),resp.status):
+                                t=asyncio.create_task(parse_response(resp))
+                                pending.add(t)
+                                t.add_done_callback(pending.discard)
+                        page.on("response",listen)
+                        try:
+                            # Listing page is navigated using the site's pagination UI.
+                            await goto(page,args.listing)
+                            for _ in range(1,listing_number):
+                                button=page.locator('a[aria-label="Go to next page"]')
+                                await throttle()
+                                await button.first.click(timeout=15000)
+                            cards=page.locator("div.p-4.h-full.flex.flex-col")
+                            card=cards.filter(has=page.locator("p").filter(has_text=title))
+                            if await card.count()!=1:
+                                raise RuntimeError(f"Card title not unique/found: {title[:65]}")
+                            free=card.locator("button").filter(has_text="FREE")
+                            if not await free.count():
+                                raise RuntimeError("No FREE exercise option; paid content skipped")
+                            await throttle()
+                            await free.first.click(timeout=15000)
+                            start=page.get_by_text(re.compile("Bắt đầu làm bài",re.I))
+                            await start.first.wait_for(state="visible",timeout=15000)
+                            await throttle()
+                            await start.first.click(timeout=15000)
+                            deadline=time.monotonic()+25
+                            while time.monotonic()<deadline and not captured:
+                                await asyncio.sleep(0.5)
+                            if pending: await asyncio.wait(pending.copy(),timeout=10)
+                            if not captured:
+                                raise RuntimeError("No matching verified quiz response")
+                            async with lock:
+                                finish(db,quiz_id,"done")
+                                print(f"[W{index} DONE] {quiz_id}: {captured[0][1]} questions; {counts(db)}",flush=True)
+                        except Exception as exc:
+                            msg=str(exc)
+                            async with lock:
+                                finish(db,quiz_id,"retry" if attempts+1<args.retries else "failed",msg)
+                            print(f"[W{index} RETRY] {quiz_id}: {msg[:160]}",flush=True)
+                        finally:
+                            page.remove_listener("response",listen)
+                            if pending: await asyncio.wait(pending.copy(),timeout=10)
+                finally:
+                    await page.close()
+            await asyncio.gather(*(worker(i+1) for i in range(args.workers)))
+            await asyncio.to_thread(export,OUT,ROOT/"exported_reading")
+            print("[FINAL]",counts(db),flush=True)
+        finally:
+            await context.close()
+            db.close()
+
+if __name__=="__main__":
+    asyncio.run(main())
