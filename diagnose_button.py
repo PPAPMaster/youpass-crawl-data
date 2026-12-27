@@ -29,11 +29,11 @@ async def main():
         try:
             await page.goto(START, wait_until="domcontentloaded", timeout=45000)
             await asyncio.to_thread(input, "Wait until Reading cards are visible, then press ENTER: ")
-            buttons = page.get_by_role("button", name="Luyện đề", exact=True)
+            buttons = page.locator("button").filter(has_text="Luyện đề")
             count = await buttons.count()
-            print(f"Found {count} exact 'Luyện đề' buttons.")
+            print(f"Found {count} buttons containing 'Luyện đề'.")
             if count == 0:
-                print("No matching buttons. No click performed.")
+                print("No matching buttons. Check that the Reading cards are visible and try again.")
                 return
             before = safe_path(page.url)
             pages_before = set(context.pages)
