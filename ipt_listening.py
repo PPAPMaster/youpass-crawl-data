@@ -168,6 +168,11 @@ async def discover(page, db, gate, stop, max_pages):
                         .find(a => /[a-z0-9]-[a-z0-9-]+$/.test(a.getAttribute('href') || ''));
                     return a && !a.getAttribute('href').endsWith('/' + old);
                 }""", arg=first_slug, timeout=15000)
+        # The catalog fills its cards after the page itself has loaded.
+        await page.wait_for_function(r"""() => [...document.querySelectorAll(
+            'a[href^="/ielts-practice-library/"]')].some(a =>
+            /^\/ielts-practice-library\/[a-z0-9]+(?:-[a-z0-9]+)+$/.test(
+                new URL(a.href).pathname))""", timeout=20000)
         links = await page.locator('a[href*="/ielts-practice-library/"]').evaluate_all(
             "els => els.map(a => ({url:a.href,title:(a.querySelector('h3')?.textContent || a.textContent || '').trim()}))")
         new = 0
