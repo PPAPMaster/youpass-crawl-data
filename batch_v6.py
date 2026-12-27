@@ -153,17 +153,27 @@ async def main():
 
 
     async def select_practice_mode(page):
-        """Use the site's selected Practice interface, then start the exercise."""
-        start = page.get_by_role("button", name=re.compile(r"bắt đầu làm bài", re.I))
-        await start.first.wait_for(state="visible", timeout=15000)
-        # Practice is selected by default on the observed YouPass dialog.
-        # If selection changes in a future release, stop rather than enter
-        # Simulation mode accidentally.
-        practice_label = page.get_by_text(re.compile(r"giao diện luyện tập", re.I))
-        if not await practice_label.count():
-            raise RuntimeError("Practice option not visible; dialog may have changed")
-        await start.first.click(timeout=15000)
-        print("[MODE] Started default Practice interface", flush=True)
+        """Start the default Practice mode, regardless of button HTML tag."""
+        for attempt in range(20):
+            for tab in list(page.context.pages):
+                locator = tab.get_by_text(re.compile(r"bắt đầu làm bài", re.I))
+                for i in range(min(await locator.count(), 8)):
+                    target = locator.nth(i)
+                    if not await target.is_visible():
+                        continue
+                    try:
+                        await target.click(timeout=3000)
+                        print("[MODE] Clicked Bắt đầu làm bài", flush=True)
+                        await asyncio.sleep(2)
+                        return
+                    except Exception:
+                        continue
+            await asyncio.sleep(0.5)
+        visible = []
+        for tab in page.context.pages:
+            visible.extend((await tab.locator("button, [role=button]").all_inner_texts())[:40])
+        print("[MODE DEBUG] Visible button labels:", [x.strip()[:65] for x in visible], flush=True)
+        raise RuntimeError("Bắt đầu làm bài not found or not clickable; screenshot of dialog needed")
 
     async with async_playwright() as p:
         context = await p.chromium.launch_persistent_context(
