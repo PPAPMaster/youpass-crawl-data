@@ -121,22 +121,71 @@ async def main():
         )
         page = context.pages[0] if context.pages else await context.new_page()
         try:
+    async def save_pages():
+        """Save visible Reading text from every open YouPass tab."""
+        saved = 0
+        for tab in context.pages:
+            try:
+                parsed = urlparse(tab.url)
+                if not (parsed.hostname == "youpass.vn" or (parsed.hostname or "").endswith(".youpass.vn")):
+                    continue
+                if "/reading/" not in parsed.path:
+                    continue
+                data = await tab.evaluate("""() => {
+                    const clean = el => (el?.innerText || '').trim();
+                    const roots = [...document.querySelectorAll('main, article, [class*="passage"], [class*="question"], [class*="reading"]')];
+                    const blocks = roots.map(el => clean(el)).filter(s => s.length > 20);
+                    const text = clean(document.body);
+                    return {
+                        title: document.title,
+                        visible_text: text,
+                        candidate_sections: [...new Set(blocks)].sort((a,b) => a.length-b.length).slice(0, 80)
+                    };
+                }""")
+                if not data["visible_text"]:
+                    print("[EMPTY] Reading page has no visible text yet", flush=True)
+                    continue
+                OUT.mkdir(parents=True, exist_ok=True)
+                quiz_id = re.search(r"/reading/(\\d+)", parsed.path)
+                name = quiz_id.group(1) if quiz_id else "unknown"
+                digest = hashlib.sha256(data["visible_text"].encode("utf-8")).hexdigest()[:12]
+                target = OUT / f"reading_{name}_{digest}.json"
+                await asyncio.to_thread(target.write_text,
+                    json.dumps({"source_path": parsed.path, "extraction": "visible_dom", "data": data},
+                               ensure_ascii=False, indent=2), encoding="utf-8")
+                print(f"[SAVED PAGE] {target.name}", flush=True)
+                saved += 1
+            except Exception as exc:
+                print(f"[PAGE ERROR] {type(exc).__name__}: {exc}", flush=True)
+        if not saved:
+            print("[NO PAGES] Open a YouPass Reading exercise in this Chrome window, then type save.", flush=True)
+
             # Login before enabling response-body parsing for best responsiveness.
             await page.goto("https://e-learning.youpass.vn/", wait_until="commit", timeout=30000)
-            print("Log in if needed. When ready, press ENTER to start capture.")
-            await asyncio.to_thread(input)
             context.on("response", on_response)
-            print("Capture ON. Open Reading quizzes in Chrome.")
+            print("Capture ON. Commands: save | status | quit", flush=True)
             if args.urls:
                 for index, url in enumerate(load_urls(args.urls, args.limit), 1):
                     print(f"[{index}] {url}", flush=True)
                     try:
                         await page.goto(url, wait_until="commit", timeout=30000)
                         await asyncio.sleep(args.settle)
+                        await save_pages()
                     except Exception as exc:
                         print(f"[NAVIGATION ERROR] {type(exc).__name__}: {exc}", flush=True)
-            else:
-                await asyncio.to_thread(input, "Press ENTER when finished browsing... ")
+            while True:
+                cmd = (await asyncio.to_thread(input, "crawler> ")).strip().lower()
+                if cmd == "save":
+                    await save_pages()
+                elif cmd == "status":
+                    print(f"Open tabs: {len(context.pages)}; pending captures: {len(tasks)}; saved API responses: {len(seen)}", flush=True)
+                    for tab in context.pages:
+                        print(" -", urlparse(tab.url).path, flush=True)
+                elif cmd in ("quit", "exit"):
+                    await save_pages()
+                    break
+                else:
+                    print("Type save, status, or quit. Enter alone does not exit.", flush=True)
             context.remove_listener("response", on_response)
             if tasks:
                 await asyncio.wait(tasks, timeout=15)
