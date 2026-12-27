@@ -120,7 +120,6 @@ async def main():
             service_workers="allow",
         )
         page = context.pages[0] if context.pages else await context.new_page()
-        try:
     async def save_pages():
         """Save visible Reading text from every open YouPass tab."""
         saved = 0
@@ -160,6 +159,7 @@ async def main():
         if not saved:
             print("[NO PAGES] Open a YouPass Reading exercise in this Chrome window, then type save.", flush=True)
 
+        try:
             # Login before enabling response-body parsing for best responsiveness.
             await page.goto("https://e-learning.youpass.vn/", wait_until="commit", timeout=30000)
             context.on("response", on_response)
