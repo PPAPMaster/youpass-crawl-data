@@ -51,10 +51,11 @@ def finish(db, quiz_id, state, error=""):
 
 async def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--workers",type=int,default=8)
+    ap.add_argument("--workers",type=int,default=16)
     ap.add_argument("--limit",type=int,default=1000)
     ap.add_argument("--max-listings",type=int,default=100)
-    ap.add_argument("--delay",type=float,default=5)
+    ap.add_argument("--delay",type=float,default=5,help="Minimum global seconds between actions")
+    ap.add_argument("--jitter",type=float,default=3,help="Additional random seconds (0..jitter) per action")
     ap.add_argument("--retries",type=int,default=3)
     ap.add_argument("--discover-only",action="store_true")
     ap.add_argument("--skip-discovery",action="store_true")
@@ -64,7 +65,7 @@ async def main():
     u=urlparse(args.listing)
     if u.scheme!="https" or u.hostname!="youpass.vn" or u.path!="/luyen-thi/ielts/reading":
         ap.error("Listing must be the HTTPS YouPass Reading page")
-    if not 1<=args.workers<=16 or args.limit<1 or args.max_listings<1 or args.retries<1 or args.delay<2:
+    if not 1<=args.workers<=16 or args.limit<1 or args.max_listings<1 or args.retries<1 or args.delay<2 or args.jitter<0:
         ap.error("Require 1-16 workers, positive limits/retries and delay >= 2")
     db=database(args.db)
     db.execute("UPDATE exercises SET state='retry' WHERE state='running'")
@@ -76,9 +77,10 @@ async def main():
     done=[0]
     async def throttle():
         async with rate:
-            wait=max(0,args.delay-(time.monotonic()-last[0]))
+            wait=max(0,last[0]-time.monotonic())
             if wait: await asyncio.sleep(wait)
-            last[0]=time.monotonic()
+            last[0]=time.monotonic()+args.delay+random.uniform(0,args.jitter)
+    print(f"[CONFIG] workers={args.workers}, global delay={args.delay}s + random 0..{args.jitter}s",flush=True)
     async def goto(page,url):
         await throttle()
         response=await page.goto(url,wait_until="domcontentloaded",timeout=45000)
