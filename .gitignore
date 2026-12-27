@@ -9,3 +9,5 @@ __pycache__/
 exported_reading/
 crawl_progress.sqlite3*
 reading_lists.txt
+
+crawl_progress_v6.sqlite3*
