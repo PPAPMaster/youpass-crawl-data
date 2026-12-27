@@ -1,18 +1,17 @@
-"""Capture authorized Reading-related JSON while browsing YouPass locally."""
+"""Responsive YouPass Reading JSON collector. Use only with content you can access."""
 import argparse
+import asyncio
 import hashlib
 import json
 import re
-import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from playwright.sync_api import sync_playwright
+from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / "captured_data"
 PROFILE = ROOT / "browser_profile"
-ALLOWED_HOSTS = {"youpass.vn"}
 PATH_HINTS = ("quizz", "passage", "answer-explanation", "vocab", "xem-truoc")
 SENSITIVE = ("token", "secret", "password", "cookie", "authorization", "email", "phone", "session", "access_key", "refresh_key")
 
@@ -20,13 +19,10 @@ SENSITIVE = ("token", "secret", "password", "cookie", "authorization", "email", 
 def allowed_response(url: str, content_type: str, status: int) -> bool:
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
-    return (
-        parsed.scheme == "https"
-        and (host == "youpass.vn" or host.endswith(".youpass.vn"))
-        and status == 200
-        and "json" in content_type.lower()
-        and any(hint in parsed.path.lower() for hint in PATH_HINTS)
-    )
+    return (parsed.scheme == "https"
+            and (host == "youpass.vn" or host.endswith(".youpass.vn"))
+            and status == 200 and "json" in content_type.lower()
+            and any(hint in parsed.path.lower() for hint in PATH_HINTS))
 
 
 def sanitize(obj):
@@ -38,70 +34,90 @@ def sanitize(obj):
     return obj
 
 
-def capture(response):
-    try:
-        if not allowed_response(response.url, response.headers.get("content-type", ""), response.status):
-            return
-        data = sanitize(response.json())
-        parsed = urlparse(response.url)
-        identifier = hashlib.sha256((parsed.netloc + parsed.path).encode()).hexdigest()[:12]
-        slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", parsed.path.strip("/"))[-70:] or "root"
-        OUT.mkdir(parents=True, exist_ok=True)
-        target = OUT / f"{slug}_{identifier}.json"
-        target.write_text(json.dumps({
-            "source_path": parsed.path, "data": data
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
-        print(f"[SAVED] {target.name}", flush=True)
-    except Exception as exc:
-        print(f"[SKIPPED] response unavailable: {type(exc).__name__}", flush=True)
-
-
 def load_urls(path: Path, limit: int):
     urls = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
     for url in urls[:limit]:
         parsed = urlparse(url)
         if parsed.scheme != "https" or not (
-            parsed.hostname == "youpass.vn" or
-            (parsed.hostname or "").endswith(".youpass.vn")
+            parsed.hostname == "youpass.vn" or (parsed.hostname or "").endswith(".youpass.vn")
         ):
             raise ValueError(f"Not a YouPass HTTPS URL: {url}")
         yield url
 
 
-def main():
+async def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--urls", type=Path, help="File with authorized quiz URLs, one per line")
+    parser.add_argument("--urls", type=Path, help="Authorized quiz URLs, one per line")
     parser.add_argument("--limit", type=int, default=10)
-    parser.add_argument("--settle", type=float, default=3.0, help="Seconds after each navigation")
+    parser.add_argument("--settle", type=float, default=3.0)
     args = parser.parse_args()
     if args.limit < 1 or args.settle < 0:
         parser.error("--limit must be >= 1 and --settle >= 0")
-    with sync_playwright() as p:
-        browser = p.chromium.launch_persistent_context(
+
+    tasks = set()
+    seen = set()
+    semaphore = asyncio.Semaphore(3)
+
+    async def capture(response):
+        try:
+            if not allowed_response(response.url, response.headers.get("content-type", ""), response.status):
+                return
+            async with semaphore:
+                data = sanitize(await response.json())
+                raw = json.dumps(data, ensure_ascii=False, sort_keys=True)
+                digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+                if digest in seen:
+                    return
+                seen.add(digest)
+                parsed = urlparse(response.url)
+                slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", parsed.path.strip("/"))[-65:] or "root"
+                OUT.mkdir(parents=True, exist_ok=True)
+                target = OUT / f"{slug}_{digest}.json"
+                payload = json.dumps({"source_path": parsed.path, "data": data},
+                                     ensure_ascii=False, indent=2)
+                await asyncio.to_thread(target.write_text, payload, encoding="utf-8")
+                print(f"[SAVED] {target.name}", flush=True)
+        except Exception as exc:
+            print(f"[SKIPPED] {type(exc).__name__}", flush=True)
+
+    def on_response(response):
+        # Schedule response parsing without blocking Playwright's event callback.
+        if not allowed_response(response.url, response.headers.get("content-type", ""), response.status):
+            return
+        task = asyncio.create_task(capture(response))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async with async_playwright() as p:
+        context = await p.chromium.launch_persistent_context(
             user_data_dir=str(PROFILE), channel="chrome", headless=False,
             service_workers="allow",
         )
-        browser.on("response", capture)
-        page = browser.pages[0] if browser.pages else browser.new_page()
+        page = context.pages[0] if context.pages else await context.new_page()
         try:
+            # Login before enabling response-body parsing for best responsiveness.
+            await page.goto("https://e-learning.youpass.vn/", wait_until="commit", timeout=30000)
+            print("Log in if needed. When ready, press ENTER to start capture.")
+            await asyncio.to_thread(input)
+            context.on("response", on_response)
+            print("Capture ON. Open Reading quizzes in Chrome.")
             if args.urls:
-                for idx, url in enumerate(load_urls(args.urls, args.limit), 1):
-                    print(f"[{idx}] {url}", flush=True)
+                for index, url in enumerate(load_urls(args.urls, args.limit), 1):
+                    print(f"[{index}] {url}", flush=True)
                     try:
-                        page.goto(url, wait_until="commit", timeout=30000)
-                        page.wait_for_timeout(int(args.settle * 1000))
+                        await page.goto(url, wait_until="commit", timeout=30000)
+                        await asyncio.sleep(args.settle)
                     except Exception as exc:
                         print(f"[NAVIGATION ERROR] {type(exc).__name__}: {exc}", flush=True)
-                input("Finished. Press Enter to close browser... ")
             else:
-                page.goto("https://e-learning.youpass.vn/", wait_until="commit", timeout=30000)
-                print("Sign in and open Reading quizzes in the browser. Press Enter to finish.")
-                input()
-                page.wait_for_timeout(500)
+                await asyncio.to_thread(input, "Press ENTER when finished browsing... ")
+            context.remove_listener("response", on_response)
+            if tasks:
+                await asyncio.wait(tasks, timeout=15)
         finally:
-            browser.close()
+            await context.close()
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
