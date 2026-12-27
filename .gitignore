@@ -7,3 +7,5 @@ quiz_urls.txt
 __pycache__/
 .pytest_cache/
 exported_reading/
+crawl_progress.sqlite3*
+reading_lists.txt
