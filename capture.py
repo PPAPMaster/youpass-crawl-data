@@ -4,6 +4,9 @@ import asyncio
 import hashlib
 import json
 import re
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -46,12 +49,34 @@ def load_urls(path: Path, limit: int):
         yield url
 
 
+def login_only():
+    """Launch ordinary Chrome with the persistent crawler profile."""
+    paths = [
+        shutil.which("chrome"),
+        os.path.join(os.environ.get("PROGRAMFILES", ""), "Google", "Chrome", "Application", "chrome.exe"),
+        os.path.join(os.environ.get("PROGRAMFILES(X86)", ""), "Google", "Chrome", "Application", "chrome.exe"),
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
+    ]
+    chrome = next((x for x in paths if x and Path(x).is_file()), None)
+    if not chrome:
+        raise SystemExit("Google Chrome was not found.")
+    PROFILE.mkdir(parents=True, exist_ok=True)
+    print("Normal Chrome starting. Sign in, then close its window.")
+    subprocess.Popen([chrome, f"--user-data-dir={PROFILE}", "--no-first-run",
+                      "https://e-learning.youpass.vn/"]).wait()
+    print("Chrome closed. Now run: py capture.py")
+
+
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--login-only", action="store_true")
     parser.add_argument("--urls", type=Path, help="Authorized quiz URLs, one per line")
     parser.add_argument("--limit", type=int, default=10)
     parser.add_argument("--settle", type=float, default=3.0)
     args = parser.parse_args()
+    if args.login_only:
+        await asyncio.to_thread(login_only)
+        return
     if args.limit < 1 or args.settle < 0:
         parser.error("--limit must be >= 1 and --settle >= 0")
 
