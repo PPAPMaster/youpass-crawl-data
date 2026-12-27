@@ -70,3 +70,25 @@ discovery strategy after inspecting the actual page.
 Progress is based on **visited pages**, not verified data completeness. Review
 `exported_reading/` and its validation fields to confirm each test was captured.
 Data, session profile, and progress database must remain private and local.
+
+### V6 updated for the verified Reading listing (December 2026)
+
+The older link-scanning discovery has been replaced. Use the site's observed
+`/v1/quizzes` listing responses and its on-page Next button. The user's
+diagnostic showed 576 exercises (29 pages at 20/page) in the `unfinished`
+filter. This is not necessarily the entire Reading catalog.
+
+```powershell
+py batch_v6.py --discover-only --max-listings 29
+py batch_v6.py --limit 5 --max-listings 29 --delay 5
+```
+
+**Run the five-item pilot before attempting 576.** V6 currently selects
+the FREE button on a card with the title observed in the listing response;
+it will not attempt a paid button. Card clicking, actual answer/explanation
+completeness and quiz-to-capture association have not been validated live.
+A completed row currently means a new matching JSON response was captured
+during the visit, not that the full export has been independently verified.
+
+The new database is `crawl_progress_v6.sqlite3`. The earlier
+`crawl_progress.sqlite3` is left untouched. Both are ignored by Git.
