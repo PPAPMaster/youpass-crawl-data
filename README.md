@@ -29,3 +29,15 @@ Sign in first if needed; use `py capture.py` once to establish a local session. 
 - If a page returns 403, sign in through the website or verify your access; the tool does not work around restrictions.
 - GitHub Actions only runs offline tests; authenticated crawling happens locally.
 - Follow the website's terms and respect content owners' rights.
+
+## Export captured Reading tests
+
+After capturing one or more quizzes, run:
+
+```powershell
+py export_reading.py
+```
+
+Each quiz is exported to `exported_reading/reading_<quiz_id>.json`. The exporter groups captures by quiz ID, selects the most complete question set, merges vocabulary from matching captures, and reports missing answers or explanations. It does **not** invent missing data. It works offline and does not require another YouPass login.
+
+The exporter retains passage and explanation HTML; review source rights before redistribution. The export folder is local and should not be committed.
