@@ -1,0 +1,8 @@
+browser_profile/
+captured_data/
+*.har
+*.log
+.env
+quiz_urls.txt
+__pycache__/
+.pytest_cache/
