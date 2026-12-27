@@ -172,16 +172,53 @@ async def main():
                                 t.add_done_callback(pending.discard)
                         page.on("response",listen)
                         try:
-                            # Listing page is navigated using the site's pagination UI.
-                            await goto(page,args.listing)
-                            for _ in range(1,listing_number):
-                                button=page.locator('a[aria-label="Go to next page"]')
-                                await throttle()
-                                await button.first.click(timeout=15000)
-                            cards=page.locator("div.p-4.h-full.flex.flex-col")
-                            card=cards.filter(has=page.locator("p").filter(has_text=title))
-                            if await card.count()!=1:
-                                raise RuntimeError(f"Card title not unique/found: {title[:65]}")
+                            # Read the listing API for THIS tab. Its item IDs provide
+                            # an unambiguous card position, even when titles are truncated.
+                            listing_data=asyncio.Queue()
+                            def on_listing(resp):
+                                if is_quiz_list(resp):
+                                    async def receive():
+                                        try:
+                                            body=await resp.json()
+                                            data=body.get("data",{})
+                                            if isinstance(data,dict) and isinstance(data.get("items"),list):
+                                                await listing_data.put(data)
+                                        except Exception: pass
+                                    t=asyncio.create_task(receive())
+                                    pending.add(t)
+                                    t.add_done_callback(pending.discard)
+                            page.on("response",on_listing)
+                            try:
+                                await goto(page,args.listing)
+                                async def await_listing(expected):
+                                    deadline=time.monotonic()+25
+                                    while time.monotonic()<deadline:
+                                        data=await asyncio.wait_for(listing_data.get(),timeout=max(0.1,deadline-time.monotonic()))
+                                        if data.get("page")==expected:
+                                            return data
+                                    raise RuntimeError(f"Listing page {expected} did not load")
+                                data=await await_listing(1)
+                                for number in range(2,listing_number+1):
+                                    button=page.locator('a[aria-label="Go to next page"]')
+                                    await button.first.wait_for(state="visible",timeout=15000)
+                                    await throttle()
+                                    await button.first.click(timeout=15000)
+                                    data=await await_listing(number)
+                                items=data["items"]
+                                positions=[i for i,x in enumerate(items)
+                                           if isinstance(x,dict) and str(x.get("id"))==str(quiz_id)]
+                                if len(positions)!=1:
+                                    raise RuntimeError(f"Quiz {quiz_id} not on listing page {listing_number}")
+                                cards=page.locator("div.p-4.h-full.flex.flex-col")
+                                await cards.first.wait_for(state="visible",timeout=15000)
+                                await page.wait_for_function(
+                                    "n => document.querySelectorAll('div.p-4.h-full.flex.flex-col').length >= n",
+                                    arg=len(items),timeout=15000)
+                                if await cards.count()!=len(items):
+                                    raise RuntimeError("Card count differs from API items; refusing ambiguous click")
+                                card=cards.nth(positions[0])
+                            finally:
+                                page.remove_listener("response",on_listing)
                             free=card.locator("button").filter(has_text="FREE")
                             if not await free.count():
                                 raise RuntimeError("No FREE exercise option; paid content skipped")
