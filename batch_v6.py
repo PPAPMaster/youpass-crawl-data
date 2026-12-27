@@ -157,13 +157,13 @@ async def main():
                         if not link:
                             continue
                         path = urlparse(link).path
-                        if EXERCISE_PATH.search(path) and re.search(r"/\\d+(?:/|$)", path):
+                        if EXERCISE_PATH.search(path) and re.search(r"/\d+(?:/|$)", path):
                             add(conn, link, "exercise")
                         # Only follow listing pages on the same path hierarchy.
                         elif urlparse(link).hostname == urlparse(url).hostname and (
                             path.rstrip("/") == urlparse(url).path.rstrip("/") or
                             (path.startswith(urlparse(url).path.rstrip("/") + "/")
-                             and not re.search(r"/\\d+(?:/|$)", path))
+                             and not re.search(r"/\d+(?:/|$)", path))
                         ):
                             add(conn, link, "listing")
                     mark(conn, url, "done")
