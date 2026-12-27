@@ -153,22 +153,17 @@ async def main():
 
 
     async def select_practice_mode(page):
-        """Select Practice from the mode dialog; never choose Simulation."""
-        options = [
-            page.get_by_role("button", name=re.compile(r"luyện tập|practice", re.I)),
-            page.get_by_text(re.compile(r"^\\s*(luyện tập|practice)\\s*$", re.I)),
-        ]
-        for _ in range(12):
-            for option in options:
-                count = await option.count()
-                for i in range(min(count, 5)):
-                    element = option.nth(i)
-                    if await element.is_visible():
-                        await element.click(timeout=5000)
-                        print("[MODE] Practice selected", flush=True)
-                        return
-            await asyncio.sleep(0.5)
-        raise RuntimeError("Practice mode option not found in the dialog")
+        """Use the site's selected Practice interface, then start the exercise."""
+        start = page.get_by_role("button", name=re.compile(r"bắt đầu làm bài", re.I))
+        await start.first.wait_for(state="visible", timeout=15000)
+        # Practice is selected by default on the observed YouPass dialog.
+        # If selection changes in a future release, stop rather than enter
+        # Simulation mode accidentally.
+        practice_label = page.get_by_text(re.compile(r"giao diện luyện tập", re.I))
+        if not await practice_label.count():
+            raise RuntimeError("Practice option not visible; dialog may have changed")
+        await start.first.click(timeout=15000)
+        print("[MODE] Started default Practice interface", flush=True)
 
     async with async_playwright() as p:
         context = await p.chromium.launch_persistent_context(
