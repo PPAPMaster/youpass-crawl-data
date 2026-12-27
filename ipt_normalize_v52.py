@@ -64,7 +64,8 @@ def group_answers(g, n, passage=None):
             c = row.get("correct")
             opts = row.get("options") or []
             if type(c) is int and 0<=c<len(opts):
-                label = plain(opts[c].get("content")).strip().upper()
+                option = opts[c]
+                label = plain(option.get("content") if isinstance(option, dict) else option).strip().upper()
                 vals.append(label if label in ("TRUE","FALSE","NOT GIVEN","YES","NO") else chr(65+c))
             elif isinstance(c,str) and c.strip():
                 vals.append(c)
